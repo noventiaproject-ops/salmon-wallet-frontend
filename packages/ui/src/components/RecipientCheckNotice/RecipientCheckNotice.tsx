@@ -1,0 +1,100 @@
+/**
+ * RecipientCheckNotice – Noventia's recipient check on the send review, on
+ * the DOM.
+ *
+ * The mobile twin is
+ * `apps/mobile/src/components/RecipientCheckNotice/RecipientCheckNotice.tsx`;
+ * both read the `RecipientCheckNoticePropsBase` contract
+ * (`packages/shared/src/types/ui/recipient-check-notice.ts`) and are built on
+ * the kit's WarningNotice. A `review` shows the reason and its proof; a
+ * `block` adds the full address and offers "Send anyway" while it holds
+ * Confirm. "Checked by Noventia" opens Noventia's page about the address.
+ */
+import React from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  fontFamily,
+  fontSize,
+  chunkAddress,
+  getShortAddress,
+  noventiaAddressUrl,
+  noventiaProofUrl,
+  spacing,
+  type NoventiaProof,
+} from '@salmon/shared';
+
+import { useSemantic } from '../../theme/ThemeProvider';
+import { TextButton } from '../Button';
+import { WarningNotice } from '../WarningNotice';
+import type { RecipientCheckNoticeProps } from './types';
+
+const proofId = (proof: NoventiaProof) =>
+  proof.kind === 'solana-tx' ? proof.signature : proof.address;
+
+export function RecipientCheckNotice({
+  advice,
+  address,
+  holdsConfirm,
+  onSendAnyway,
+  style,
+  className,
+  testID = 'send-review-noventia',
+}: RecipientCheckNoticeProps): React.ReactElement {
+  const { t } = useTranslation();
+  const { text } = useSemantic();
+  const blocks = advice.decision === 'block';
+  const link: React.CSSProperties = { color: text.accent, textDecoration: 'underline' };
+
+  return (
+    <WarningNotice
+      tone={blocks ? 'error' : 'warning'}
+      title={t(blocks ? 'send.noventia.blockTitle' : 'send.noventia.reviewTitle')}
+      testID={testID}
+      style={style}
+      className={className}
+      action={
+        blocks && holdsConfirm ? (
+          <TextButton testID={`${testID}-send-anyway`} onPress={onSendAnyway}>
+            {t('send.noventia.sendAnyway')}
+          </TextButton>
+        ) : undefined
+      }
+    >
+      <div data-testid={`${testID}-reason`}>{advice.reason.text}</div>
+      {blocks && (
+        <div
+          data-testid={`${testID}-address`}
+          style={{ fontFamily: fontFamily.mono, fontSize: fontSize.mono, marginTop: spacing.xxs }}
+        >
+          {chunkAddress(address)}
+        </div>
+      )}
+      {advice.reason.proofs.map((proof) => (
+        <div key={proofId(proof)} style={{ marginTop: spacing.xxs }}>
+          {t('send.noventia.proof')}{' '}
+          <a
+            href={noventiaProofUrl(proof)}
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid={`${testID}-proof`}
+            style={link}
+          >
+            {getShortAddress(proofId(proof))}
+          </a>
+          {proof.slot !== undefined && ` · ${t('send.noventia.slot', { slot: proof.slot })}`}
+        </div>
+      ))}
+      <div style={{ marginTop: spacing.xxs }}>
+        <a
+          href={noventiaAddressUrl(address)}
+          target="_blank"
+          rel="noopener noreferrer"
+          data-testid={`${testID}-source`}
+          style={link}
+        >
+          {t('send.noventia.checkedBy')}
+        </a>
+      </div>
+    </WarningNotice>
+  );
+}

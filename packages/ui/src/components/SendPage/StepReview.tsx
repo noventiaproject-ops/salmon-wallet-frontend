@@ -19,6 +19,7 @@ import {
   sendRequestReviewRows,
   spacing,
   type NftData,
+  type RecipientAdvice,
   type SendRecipient,
   type SendRequest,
   type SendToken,
@@ -29,6 +30,7 @@ import { PrimaryButton, SecondaryButton } from '../Button';
 import { Card } from '../Card';
 import { KeyValueRow } from '../KeyValueRow';
 import { NftMedia } from '../NftMedia';
+import { RecipientCheckNotice } from '../RecipientCheckNotice';
 import { WarningNotice } from '../WarningNotice';
 import { SendScreen } from './SendScreen';
 import { TokenPickerSheet } from '../TokenPickerSheet';
@@ -60,6 +62,13 @@ export interface StepReviewProps {
   liveBalance?: number;
   /** Translation key of the flow's warning about an off-curve recipient. */
   recipientWarning?: string | null;
+  /** Noventia's advice on this transfer (`useSendFlowState`); null shows nothing. */
+  recipientCheck?: RecipientAdvice | null;
+  /** Asks for the check once per transfer, as the fee is asked. */
+  runRecipientCheck?: () => void;
+  /** A block holds Confirm until "Send anyway". */
+  recipientCheckHoldsConfirm?: boolean;
+  onSendAnyway?: () => void;
 }
 
 export function StepReview({
@@ -81,6 +90,10 @@ export function StepReview({
   request = null,
   liveBalance,
   recipientWarning = null,
+  recipientCheck = null,
+  runRecipientCheck,
+  recipientCheckHoldsConfirm = false,
+  onSendAnyway,
 }: StepReviewProps) {
   const { t } = useTranslation();
   const semantic = useSemantic();
@@ -105,6 +118,11 @@ export function StepReview({
   useEffect(() => {
     if (!nft && !estimatedFee) estimateFee();
   }, [nft, estimatedFee, estimateFee]);
+
+  // Noventia's recipient check, once per transfer of a token; a collectible skips it.
+  useEffect(() => {
+    if (!nft) runRecipientCheck?.();
+  }, [nft, runRecipientCheck]);
 
   const handleSelectToken = useCallback(
     (next: SendToken) => {
@@ -192,7 +210,7 @@ export function StepReview({
           <PrimaryButton
             testID="send-confirm-button"
             onPress={onConfirm}
-            disabled={isSending || insufficient}
+            disabled={isSending || insufficient || recipientCheckHoldsConfirm}
           >
             {t('actions.confirm')}
           </PrimaryButton>
@@ -301,6 +319,15 @@ export function StepReview({
           tone="warning"
           title={t(recipientWarning)}
           testID="send-review-recipient-warning"
+        />
+      )}
+
+      {!nft && recipientCheck && (
+        <RecipientCheckNotice
+          advice={recipientCheck}
+          address={destinationAddress}
+          holdsConfirm={recipientCheckHoldsConfirm}
+          onSendAnyway={() => onSendAnyway?.()}
         />
       )}
 

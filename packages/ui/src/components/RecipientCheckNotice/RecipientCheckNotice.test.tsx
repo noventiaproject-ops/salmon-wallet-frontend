@@ -1,0 +1,116 @@
+/**
+ * @vitest-environment jsdom
+ *
+ * Noventia's recipient check on the send review: a review shows the reason
+ * and its proof and lets Confirm through; a block adds the full address and
+ * offers "Send anyway" while it holds Confirm. Addresses here are synthetic.
+ */
+import React from 'react';
+import { cleanup, fireEvent, screen } from '@testing-library/react';
+import type { RecipientAdvice } from '@salmon/shared';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { renderInMode } from '../../test/renderInMode';
+import { RecipientCheckNotice } from './RecipientCheckNotice';
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+afterEach(cleanup);
+
+const ADDRESS = 'RecipientSyntheticAddress111111111111111111';
+const SIGNATURE =
+  '5Synthetic1Signature2For3Tests4Only5NotOnChain6Anywhere7AbCdEfGhJkLmNpQrStUvWxYz'; // no-secrets-ignore: synthetic, made up for this test
+
+const advice = (decision: RecipientAdvice['decision']): RecipientAdvice => ({
+  decision,
+  reason: {
+    code: 'look_alike_address',
+    decision,
+    messageCode: 'verdict.recipient.look_alike_address',
+    text: 'Same first and last characters as an address you paid before.',
+    params: {},
+    factIds: [],
+    proofs: [{ kind: 'solana-tx', signature: SIGNATURE, slot: 300000000 }],
+  },
+});
+
+describe('RecipientCheckNotice', () => {
+  it('shows a review as a warning with the reason, the proof and the source; no Send anyway', () => {
+    renderInMode(
+      'dark',
+      <RecipientCheckNotice
+        advice={advice('review')}
+        address={ADDRESS}
+        holdsConfirm={false}
+        onSendAnyway={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('send.noventia.reviewTitle')).toBeTruthy();
+    expect(screen.getByTestId('send-review-noventia-reason').textContent).toContain(
+      'Same first and last characters'
+    );
+    expect(screen.getByTestId('send-review-noventia-proof').getAttribute('href')).toBe(
+      `https://explorer.solana.com/tx/${SIGNATURE}`
+    );
+    expect(screen.getByTestId('send-review-noventia-source').getAttribute('href')).toBe(
+      `https://noventia.app/a/${ADDRESS}`
+    );
+    expect(screen.queryByTestId('send-review-noventia-address')).toBeNull();
+    expect(screen.queryByTestId('send-review-noventia-send-anyway')).toBeNull();
+  });
+
+  it('opens every link in a new tab without handing it the opener', () => {
+    renderInMode(
+      'dark',
+      <RecipientCheckNotice
+        advice={advice('review')}
+        address={ADDRESS}
+        holdsConfirm={false}
+        onSendAnyway={vi.fn()}
+      />
+    );
+    for (const id of ['send-review-noventia-proof', 'send-review-noventia-source']) {
+      const link = screen.getByTestId(id);
+      expect(link.getAttribute('target')).toBe('_blank');
+      expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    }
+  });
+
+  it('shows a block with the full address, and Send anyway while it holds Confirm', () => {
+    const onSendAnyway = vi.fn();
+    renderInMode(
+      'dark',
+      <RecipientCheckNotice
+        advice={advice('block')}
+        address={ADDRESS}
+        holdsConfirm
+        onSendAnyway={onSendAnyway}
+      />
+    );
+
+    expect(screen.getByText('send.noventia.blockTitle')).toBeTruthy();
+    // The full address, in four-character chunks for scanning.
+    const shown = screen.getByTestId('send-review-noventia-address').textContent ?? '';
+    expect(shown.replace(/\s/g, '')).toBe(ADDRESS);
+    expect(shown.split(' ')[0]).toBe(ADDRESS.slice(0, 4));
+    fireEvent.click(screen.getByTestId('send-review-noventia-send-anyway'));
+    expect(onSendAnyway).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops Send anyway once the user has sent anyway', () => {
+    renderInMode(
+      'dark',
+      <RecipientCheckNotice
+        advice={advice('block')}
+        address={ADDRESS}
+        holdsConfirm={false}
+        onSendAnyway={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId('send-review-noventia-address')).toBeTruthy();
+    expect(screen.queryByTestId('send-review-noventia-send-anyway')).toBeNull();
+  });
+});

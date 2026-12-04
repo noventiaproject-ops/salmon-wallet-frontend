@@ -23,8 +23,17 @@ vi.mock('../contexts/PhraseBackupContext', () => ({
   usePhraseBackup: () => ({ requireBackup }),
 }));
 
+// Off unless a test turns it on, so the rest of the flow runs as without it.
+const checkRecipientWithNoventia = vi.fn();
+const isRecipientCheckEnabled = vi.fn(() => false);
+vi.mock('../blockchain/solana/noventia-recipient', () => ({
+  checkRecipientWithNoventia: (...args: unknown[]) => checkRecipientWithNoventia(...args),
+  isRecipientCheckEnabled: () => isRecipientCheckEnabled(),
+}));
+
 import { SOL_CONSTANTS } from '../utils/balance';
 import { useSendFlowState } from './useSendFlowState';
+import type { RecipientCheckAccess } from '../blockchain/solana/noventia-recipient';
 import type { SendToken } from '../types/ui/send-sheet';
 
 const sol = { address: SOL_CONSTANTS.ADDRESS, symbol: 'SOL', uiAmount: '2.5' } as SendToken;
@@ -368,5 +377,151 @@ describe('the warning about a recipient no key controls', () => {
 
     expect(validateDestinationAccount).not.toHaveBeenCalledWith(OFF_CURVE);
     expect(result.current.recipientWarning).toBeNull();
+  });
+});
+
+describe("Noventia's recipient check", () => {
+  const FROM = 'SenderSyntheticAddress1111111111111111111111';
+  const TO = 'RecipientSyntheticAddress111111111111111111';
+  const withAccount = { ...params, account: { getReceiveAddress: () => FROM } as never };
+  const block = { decision: 'block', reason: { text: 'A token mint.', proofs: [] } };
+
+  beforeEach(() => {
+    isRecipientCheckEnabled.mockReturnValue(true);
+  });
+
+  async function onReview(recipientCheckAccess?: RecipientCheckAccess) {
+    const hook = renderHook(() => useSendFlowState({ ...withAccount, recipientCheckAccess }));
+    await waitFor(() => expect(hook.result.current.token).not.toBeNull());
+    act(() => hook.result.current.setToken(usdc));
+    act(() => hook.result.current.setRecipient({ address: TO }));
+    act(() => hook.result.current.setAmount('1.5'));
+    return hook;
+  }
+
+  it('asks once per transfer, with the mint and the amount in base units', async () => {
+    checkRecipientWithNoventia.mockResolvedValue(null);
+    const { result } = await onReview();
+
+    act(() => result.current.runRecipientCheck());
+    act(() => result.current.runRecipientCheck());
+
+    expect(checkRecipientWithNoventia).toHaveBeenCalledTimes(1);
+    expect(checkRecipientWithNoventia).toHaveBeenCalledWith({
+      from: FROM,
+      to: TO,
+      mint: 'USDC',
+      amount: '1500000',
+    });
+  });
+
+  it('asks nothing when the check is off', async () => {
+    isRecipientCheckEnabled.mockReturnValue(false);
+    const { result } = await onReview();
+    act(() => result.current.runRecipientCheck());
+    expect(checkRecipientWithNoventia).not.toHaveBeenCalled();
+    expect(result.current.recipientCheck).toBeNull();
+    expect(result.current.recipientCheckHoldsConfirm).toBe(false);
+  });
+
+  it('holds Confirm on a block until the user sends anyway', async () => {
+    checkRecipientWithNoventia.mockResolvedValue(block);
+    const { result } = await onReview();
+
+    act(() => result.current.runRecipientCheck());
+    await waitFor(() => expect(result.current.recipientCheck).toEqual(block));
+    expect(result.current.recipientCheckHoldsConfirm).toBe(true);
+
+    act(() => result.current.sendAnyway());
+    expect(result.current.recipientCheckHoldsConfirm).toBe(false);
+  });
+
+  it('holds nothing when the check failed or was slow (it answers null)', async () => {
+    checkRecipientWithNoventia.mockResolvedValue(null);
+    const { result } = await onReview();
+
+    act(() => result.current.runRecipientCheck());
+    await waitFor(() => expect(checkRecipientWithNoventia).toHaveBeenCalled());
+    expect(result.current.recipientCheck).toBeNull();
+    expect(result.current.recipientCheckHoldsConfirm).toBe(false);
+  });
+
+  describe('behind a browser permission (the extension)', () => {
+    const access = (granted: boolean[], request: boolean) => {
+      const answers = [...granted];
+      return {
+        granted: vi.fn(async () => answers.shift() ?? granted[granted.length - 1]),
+        request: vi.fn(async () => request),
+      };
+    };
+    /** Lets the access answers and the state they set land. */
+    const settle = () => act(async () => {});
+
+    it('asks Noventia nothing without the permission, and the review stays as it is', async () => {
+      const gate = access([false], false);
+      const { result } = await onReview(gate);
+
+      act(() => result.current.runRecipientCheck());
+      await settle();
+
+      expect(gate.granted).toHaveBeenCalled();
+      expect(checkRecipientWithNoventia).not.toHaveBeenCalled();
+      expect(result.current.recipientCheck).toBeNull();
+      expect(result.current.recipientCheckHoldsConfirm).toBe(false);
+    });
+
+    it('asks Noventia once the user grants it from the tap that opened the review', async () => {
+      checkRecipientWithNoventia.mockResolvedValue(block);
+      const gate = access([false, true], true);
+      const { result } = await onReview(gate);
+
+      // The tap asks the browser; the review it opens runs the check at once.
+      act(() => result.current.requestRecipientCheckAccess());
+      act(() => result.current.runRecipientCheck());
+      await settle();
+      expect(gate.request).toHaveBeenCalledTimes(1);
+
+      // The grant re-creates the callback, and the review runs it again.
+      act(() => result.current.runRecipientCheck());
+      await waitFor(() => expect(result.current.recipientCheck).toEqual(block));
+      expect(checkRecipientWithNoventia).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks the browser nothing when the check is off', async () => {
+      isRecipientCheckEnabled.mockReturnValue(false);
+      const gate = access([false], true);
+      const { result } = await onReview(gate);
+
+      act(() => result.current.requestRecipientCheckAccess());
+      await settle();
+
+      expect(gate.request).not.toHaveBeenCalled();
+    });
+
+    it('leaves the review as it is when the user declines', async () => {
+      const gate = access([false], false);
+      const { result } = await onReview(gate);
+
+      act(() => result.current.requestRecipientCheckAccess());
+      act(() => result.current.runRecipientCheck());
+      await settle();
+      act(() => result.current.runRecipientCheck());
+      await settle();
+
+      expect(checkRecipientWithNoventia).not.toHaveBeenCalled();
+      expect(result.current.recipientCheckHoldsConfirm).toBe(false);
+    });
+  });
+
+  it('drops an answer that belongs to an earlier transfer', async () => {
+    checkRecipientWithNoventia.mockResolvedValue(block);
+    const { result } = await onReview();
+
+    act(() => result.current.runRecipientCheck());
+    await waitFor(() => expect(result.current.recipientCheck).toEqual(block));
+
+    act(() => result.current.setAmount('2'));
+    expect(result.current.recipientCheck).toBeNull();
+    expect(result.current.recipientCheckHoldsConfirm).toBe(false);
   });
 });
